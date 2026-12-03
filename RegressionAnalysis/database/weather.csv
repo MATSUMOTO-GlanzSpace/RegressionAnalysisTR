@@ -1,4 +1,4 @@
-年,月,平均気温(℃),最高気温(℃),最低気温(℃),降水量の合計(mm),日照時間(時間)
+year,month,average_temperature,maximum_temperature,lowest_temperature,precipitation,sunshine_hours
 2003,1,5.9,13.9,-2.2,50,86.9
 2003,2,8.3,16.8,1.4,74.5,123.2
 2003,3,9.9,24.4,2.9,103,146.1

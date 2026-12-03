@@ -1,26 +1,26 @@
 TRUNCATE `sales`;
-LOAD DATA INFILE 'C:/xampp/htdocs/sales_data.csv'
+LOAD DATA INFILE 'C:/xampp/htdocs/sales.csv'
 INTO TABLE `sales`
 FIELDS TERMINATED BY ',' 
 ENCLOSED BY '"'
 LINES TERMINATED BY '\n'
 IGNORE 1 LINES
-(部門,大分類,中分類,品種,年,月,売上);
+(department,primary_item,secondary_item,variety,year,month,sales);
 
 TRUNCATE `units`;
-LOAD DATA INFILE 'C:/xampp/htdocs/units_data.csv'
+LOAD DATA INFILE 'C:/xampp/htdocs/units.csv'
 INTO TABLE `units`
 FIELDS TERMINATED BY ',' 
 ENCLOSED BY '"'
 LINES TERMINATED BY '\n'
 IGNORE 1 LINES
-(品種,単位);
+(variety,unit);
 
 TRUNCATE `weather`;
-LOAD DATA INFILE 'C:/xampp/htdocs/weather_data.csv'
+LOAD DATA INFILE 'C:/xampp/htdocs/weather.csv'
 INTO TABLE `weather`
 FIELDS TERMINATED BY ',' 
 ENCLOSED BY '"'
 LINES TERMINATED BY '\n'
 IGNORE 1 LINES
-(年,月,平均気温(℃),最高気温(℃),最低気温(℃),降水量の合計(mm),日照時間(時間));
+(year,month,average_temperature,maximum_temperature,lowest_temperature,precipitation,sunshine_hours);

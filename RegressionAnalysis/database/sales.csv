@@ -1,4 +1,4 @@
-部門,大分類,中分類,品種,年,月,売上
+department,primary_item,secondary_item,variety,year,month,sales
 食料,穀類,米,米,2008,1,2508
 食料,穀類,米,米,2008,2,2424
 食料,穀類,米,米,2008,3,2395
