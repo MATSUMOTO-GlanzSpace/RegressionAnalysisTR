@@ -11,7 +11,7 @@ using static RegressionAnalysis.Common.DataTableHelpers;
 namespace RegressionAnalysis.Common
 {
 	/// <summary>
-	/// 線形帰分析を行った、係数・p値・決定係数を表す結果クラス
+	/// 線形回帰分析の係数・標準化偏回帰係数・影響順・p値・決定係数を表す結果クラス
 	/// 重回帰分析の場合にはVIFを含む
 	/// </summary>
 	public class LinearRegressionResult
@@ -71,6 +71,8 @@ namespace RegressionAnalysis.Common
 		{
 			{ "変数名", new ColumnInfo(false) },
 			{ "回帰係数", new ColumnInfo(true, "E4") },
+			{ "標準化偏回帰係数", new ColumnInfo(true, "E4") },
+			{ "影響順", new ColumnInfo(true) },
 			{ "VIF", new ColumnInfo(true, "E4") },
 			{ "片側p値", new ColumnInfo(true, "E4") },
 			{ "両側p値", new ColumnInfo(true, "E4") }
@@ -102,7 +104,7 @@ namespace RegressionAnalysis.Common
 	}
 
 	/// <summary>
-	/// 線形回帰分析を実行し、変数名・回帰係数・p値・VIF・決定係数を持つ結果インスタンスを返します。
+	/// 線形回帰分析を実行し、変数名・回帰係数・標準化偏回帰係数・影響順・p値・VIF・決定係数を持つ結果インスタンスを返します。
 	/// </summary>
 	/// <param name="responseTable">目的変数（従属変数）のDataTable（1列のみ）</param>
 	/// <param name="predictorTable">説明変数（独立変数）のDataTable（各列が変数）</param>
@@ -345,14 +347,15 @@ namespace RegressionAnalysis.Common
 		}
 
 		/// <summary>
-		/// 線形回帰分析を実行し、変数名・回帰係数・p値・VIF・決定係数を持つ結果インスタンスを返します。
+		/// 線形回帰分析を実行し、変数名・回帰係数・標準化偏回帰係数・影響順・p値・VIF・決定係数を持つ結果インスタンスを返します。
 		/// </summary>
 		/// <param name="responseTable">目的変数（従属変数）のDataTable（1列のみ）</param>
 		/// <param name="predictorTable">説明変数（独立変数）のDataTable（各列が変数）</param>
-		/// <returns>回帰係数・VIF・p値・決定係数などを含む LinearRegressionResult インスタンス</returns>
+		/// <returns>回帰係数・標準化偏回帰係数・影響順・VIF・p値・決定係数などを含む LinearRegressionResult インスタンス</returns>
 		/// <remarks>
 		/// このメソッドは、与えられたデータテーブルから線形回帰分析を行い、
 		/// ・定数項および各説明変数の回帰係数
+		/// ・各説明変数の標準化偏回帰係数および影響順
 		/// ・各変数のVIF（定数項はNaN）
 		/// ・各変数の片側/両側p値
 		/// ・決定係数および補正決定係数
@@ -378,6 +381,10 @@ namespace RegressionAnalysis.Common
 
 			// 目的変数の配列取得
 			var response = responseTable.AsEnumerable().Select(r => Convert.ToDouble(r[0])).ToArray();
+			double responseStandardDeviation = response.StandardDeviation();
+			var predictorStandardDeviations = Enumerable.Range(0, k)
+				.Select(i => predictorsJagged.Select(row => row[i]).ToArray().StandardDeviation())
+				.ToArray();
 
 			// 予測値の計算
 			var yHat = CalcPredictedValues(predictorsJagged, coefficients);
@@ -402,6 +409,8 @@ namespace RegressionAnalysis.Common
 			var colInfo = new VariableStatColumnInfo
 			{
 				Coefficient = result.GetColumnInfo("回帰係数") ?? throw new InvalidOperationException("回帰係数カラム情報が見つかりません。"),
+				StandardizedCoefficient = result.GetColumnInfo("標準化偏回帰係数") ?? throw new InvalidOperationException("標準化偏回帰係数カラム情報が見つかりません。"),
+				ImpactOrder = result.GetColumnInfo("影響順") ?? throw new InvalidOperationException("影響順カラム情報が見つかりません。"),
 				Vif = result.GetColumnInfo("VIF") ?? throw new InvalidOperationException("VIFカラム情報が見つかりません。"),
 				PValueOneSided = result.GetColumnInfo("片側p値") ?? throw new InvalidOperationException("片側p値カラム情報が見つかりません。"),
 				PValueTwoSided = result.GetColumnInfo("両側p値") ?? throw new InvalidOperationException("両側p値カラム情報が見つかりません。")
@@ -434,11 +443,20 @@ namespace RegressionAnalysis.Common
 				{
 					VariableName = predictorTable.Columns[i].ColumnName,
 					Coefficient = coefficients[idx],
+					StandardizedCoefficient = coefficients[idx] * predictorStandardDeviations[i] / responseStandardDeviation,
 					Vif = vifList[i],
 					PValueOneSided = pOneSided,
 					PValueTwoSided = 2 * pOneSided
 				});
 			}
+
+			// 標準化偏回帰係数の絶対値が大きい順に影響順を設定
+			var impactOrderedStats = stats.Skip(1)
+				.OrderByDescending(stat => Math.Abs(stat.StandardizedCoefficient!.Value))
+				.ToList();
+			for (int i = 0; i < impactOrderedStats.Count; i++)
+				impactOrderedStats[i].ImpactOrder = i + 1;
+
 			// 一括でDataTableに追加
 			AddVariableStatsRows(result.VariableStats, stats, colInfo);
 
@@ -463,6 +481,10 @@ namespace RegressionAnalysis.Common
 			public string VariableName { get; set; } = string.Empty;
 			// 回帰係数 
 			public double Coefficient { get; set; }
+			// 標準化偏回帰係数
+			public double? StandardizedCoefficient { get; set; }
+			// 影響順
+			public int? ImpactOrder { get; set; }
 			// VIF
 			public double Vif { get; set; }
 			// 片側p値
@@ -481,6 +503,10 @@ namespace RegressionAnalysis.Common
 		{
 			// 回帰係数カラム情報
 			public LinearRegressionResult.ColumnInfo Coefficient { get; set; } = null!;
+			// 標準化偏回帰係数カラム情報
+			public LinearRegressionResult.ColumnInfo StandardizedCoefficient { get; set; } = null!;
+			// 影響順カラム情報
+			public LinearRegressionResult.ColumnInfo ImpactOrder { get; set; } = null!;
 			// VIFカラム情報
 			public LinearRegressionResult.ColumnInfo Vif { get; set; } = null!;
 			// 片側p値カラム情報
@@ -508,6 +534,16 @@ namespace RegressionAnalysis.Common
 				// 各カラムに値を設定
 				row["変数名"] = stat.VariableName;
 				row["回帰係数"] = colInfo.Coefficient?.Format != null ? stat.Coefficient.ToString(colInfo.Coefficient.Format) : stat.Coefficient;
+				row["標準化偏回帰係数"] = stat.StandardizedCoefficient.HasValue
+					? colInfo.StandardizedCoefficient?.Format != null
+						? stat.StandardizedCoefficient.Value.ToString(colInfo.StandardizedCoefficient.Format)
+						: stat.StandardizedCoefficient.Value
+					: DBNull.Value;
+				row["影響順"] = stat.ImpactOrder.HasValue
+					? colInfo.ImpactOrder?.Format != null
+						? stat.ImpactOrder.Value.ToString(colInfo.ImpactOrder.Format)
+						: stat.ImpactOrder.Value
+					: DBNull.Value;
 				row["VIF"] = colInfo.Vif?.Format != null ? stat.Vif.ToString(colInfo.Vif.Format) : stat.Vif;
 				row["片側p値"] = colInfo.PValueOneSided?.Format != null ? stat.PValueOneSided.ToString(colInfo.PValueOneSided.Format) : FormatPValue(stat.PValueOneSided);
 				row["両側p値"] = colInfo.PValueTwoSided?.Format != null ? stat.PValueTwoSided.ToString(colInfo.PValueTwoSided.Format) : FormatPValue(stat.PValueTwoSided);
