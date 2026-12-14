@@ -70,12 +70,12 @@ namespace RegressionAnalysis.Common
 		public Dictionary<string, ColumnInfo> Columns { get; } = new()
 		{
 			{ "変数名", new ColumnInfo(false) },
-			{ "回帰係数", new ColumnInfo(true, "E4") },
-			{ "標準化偏回帰係数", new ColumnInfo(true, "E4") },
+			{ "回帰係数", new ColumnInfo(true, LinearRegressionAnalyzer.NumericFormat.RegressionCoefficient) },
+			{ "標準化偏回帰係数", new ColumnInfo(true, LinearRegressionAnalyzer.NumericFormat.StandardizedCoefficient) },
 			{ "影響順", new ColumnInfo(true) },
-			{ "VIF", new ColumnInfo(true, "E4") },
-			{ "片側p値", new ColumnInfo(true, "E4") },
-			{ "両側p値", new ColumnInfo(true, "E4") }
+			{ "VIF", new ColumnInfo(true, LinearRegressionAnalyzer.NumericFormat.Vif) },
+			{ "片側p値", new ColumnInfo(true, LinearRegressionAnalyzer.NumericFormat.PValueOneSided) },
+			{ "両側p値", new ColumnInfo(true, LinearRegressionAnalyzer.NumericFormat.PValueTwoSided) }
 		};
 
 		// 変数ごとの統計情報を保持するDataTable
@@ -127,6 +127,8 @@ namespace RegressionAnalysis.Common
 		{
 			// 回帰係数書式
 			public string? RegressionCoefficient { get; set; } = "E4";
+			// 標準化偏回帰係数書式
+			public string? StandardizedCoefficient { get; set; } = "E4";
 			// VIF書式
 			public string? Vif { get; set; } = "E4";
 			// 片側p値書式
