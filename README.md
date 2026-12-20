@@ -79,8 +79,9 @@ IMergeStrategy
       - DataTable の列名変更、列の追加、列の削除、列の型変換、DataTable のコピー等のユーティリティを提供。
     - ConfigurationHelper
       - appsettings.*.json から設定値を取得するユーティリティを提供。
-    - LinearRegressionAnalysis
-      - 線形回帰分析の計算を行うユーティリティ。最小二乗法で回帰係数を求める。
+    - LinearRegressionAnalyzer
+      - 説明変数を中心化・正規化したQR分解を共有し、回帰係数・標準誤差・VIFを求める。結果の回帰係数は元の尺度に戻す。
+      - 説明変数が定数、完全に共線、または数値精度上ランク不足の場合は例外を通知する。分析には説明変数の数より2以上多いデータが必要。
 
 ## 設定ファイル
 

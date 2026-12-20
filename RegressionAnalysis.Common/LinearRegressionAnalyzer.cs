@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
 using System.Linq;
-using MathNet.Numerics.LinearRegression;
+using MathNet.Numerics.LinearAlgebra;
+using MathNet.Numerics.LinearAlgebra.Double;
+using MathNet.Numerics.LinearAlgebra.Factorization;
 using MathNet.Numerics.Statistics;
 using MathNet.Numerics.Distributions;
 using static RegressionAnalysis.Common.DataTableHelpers;
@@ -91,6 +93,7 @@ namespace RegressionAnalysis.Common
 		public LinearRegressionResult()
 		{
 			VariableStats = new DataTable();
+			// カラム情報に基づき、VariableStatsのカラムを作成
 			foreach (var kv in Columns)
 				VariableStats.Columns.Add(kv.Key, kv.Value.DataType);
 		}
@@ -158,106 +161,102 @@ namespace RegressionAnalysis.Common
 						throw new ArgumentException($"{table.TableName}の{row + 1}行{table.Columns[col].ColumnName}列に欠損値（nullまたは空文字）が含まれています。");
 					var value = table.Rows[row][col]?.ToString();
 					// 数値のチェック
-					if (!double.TryParse(value, out _))
-						throw new ArgumentException($"{table.TableName}の{row + 1}行{table.Columns[col].ColumnName}列の値 '{value}' は数値として読み込めません。");
+					if (!double.TryParse(value, out double number) || !double.IsFinite(number))
+						throw new ArgumentException($"{table.TableName}の{row + 1}行{table.Columns[col].ColumnName}列の値 '{value}' は有限の数値として読み込めません。");
 				}
 			}
 		}
 
 		/// <summary>
-		/// 標準誤差の計算
+		/// 中心化・正規化した説明変数のQR分解を係数、VIF、標準誤差に共有する。
 		/// </summary>
-		/// <param name="X">説明変数ジャグ配列</param>
-		/// <param name="response">目的変数配列</param>
-		/// <param name="ssRes">残差平方和</param>
-		/// <param name="df">自由度</param>
-		/// <returns>標準誤差配列</returns>
-		private static double[] CalcStandardErrors(double[][] X, double[] response, double ssRes, int df)
+		private static (double[] Coefficients, double[] Vifs, double[] StandardErrorFactors,
+			double ResidualSumOfSquares, double TotalSumOfSquares) CalcRegression(
+			double[][] predictors, double[] response, DataTable predictorTable, double[] standardDeviations)
 		{
-			// X行列の作成（定数項を含む）
+			// データ数・変数数の取得
 			int n = response.Length;
-			int k = X[0].Length;
-			var Xarr = new double[n, k + 1];
-			for (int i = 0; i < n; i++)
+			int k = predictorTable.Columns.Count;
+			double rootDegrees = Math.Sqrt(n - 1);
+			var means = new double[k];
+			var scales = new double[k];
+			var matrix = DenseMatrix.Create(n, k, 0);
+			// 説明変数の中心化・正規化
+			for (int j = 0; j < k; j++)
 			{
-				Xarr[i, 0] = 1.0;
-				for (int j = 0; j < k; j++)
-					Xarr[i, j + 1] = X[i][j];
+				means[j] = predictors.Select(row => row[j]).Average();
+				scales[j] = standardDeviations[j] * rootDegrees;
+				if (!double.IsFinite(means[j]) || !double.IsFinite(scales[j]) || scales[j] == 0)
+					throw new ArgumentException($"説明変数 '{predictorTable.Columns[j].ColumnName}' は定数または数値範囲外のため分析できません。");
+				for (int i = 0; i < n; i++)
+					matrix[i, j] = (predictors[i][j] - means[j]) / scales[j];
 			}
-			// (X'X)^-1 の計算
-			var Xmat = MathNet.Numerics.LinearAlgebra.Double.DenseMatrix.OfArray(Xarr);
-			var XXinv = Xmat.TransposeThisAndMultiply(Xmat).Inverse();
-			// 標準誤差の計算
-			double mse = ssRes / df;
-			var se = new double[k + 1];
-			for (int i = 0; i < k + 1; i++)
-				se[i] = Math.Sqrt(mse * XXinv[i, i]);
-			return se;
+			// QR分解を行い、Rの対角成分の絶対値が小さい場合はランク不足と判定する。
+			var qr = matrix.QR(QRMethod.Thin);
+			var r = qr.R;
+			// 各列のノルムを1に揃えた上で、機械精度に基づきランク不足を判定する。
+			double tolerance = Math.Max(n, k) * 2.2204460492503131e-16;
+			for (int j = 0; j < k; j++)
+			{
+				if (!double.IsFinite(r[j, j]) || Math.Abs(r[j, j]) <= tolerance)
+					throw new ArgumentException("説明変数に完全な共線性、または数値精度では区別できない共線性があります。変数を見直してください。");
+			}
+			// 目的変数の中心化・正規化
+			double responseMean = response.Average();
+			var centeredResponse = DenseVector.OfArray(response.Select(value => value - responseMean).ToArray());
+			var normalizedCoefficients = qr.Solve(centeredResponse);
+			var residuals = centeredResponse - matrix * normalizedCoefficients;
+			double residualSumOfSquares = residuals.DotProduct(residuals);
+			double totalSumOfSquares = centeredResponse.DotProduct(centeredResponse);
+			// 標準化した回帰係数を元のスケールに戻す
+			var coefficients = new double[k + 1];
+			coefficients[0] = responseMean;
+			for (int j = 0; j < k; j++)
+			{
+				coefficients[j + 1] = normalizedCoefficients[j] / scales[j];
+				coefficients[0] -= means[j] * coefficients[j + 1];
+			}
+
+			// 正規化した各列のVIFは (R^T R)^-1 の対角成分。
+			var vifs = new double[k];
+			var factors = new double[k + 1];
+			for (int j = 0; j < k; j++)
+			{
+				var unit = new double[k];
+				unit[j] = 1;
+				vifs[j] = SolveTransposeSquaredNorm(r, unit);
+				factors[j + 1] = Math.Sqrt(vifs[j]) / scales[j];
+			}
+			// 定数項の標準誤差は、(1/n + x̄^T (X^T X)^-1 x̄) の平方根
+			var interceptVector = new double[k];
+			for (int j = 0; j < k; j++)
+				interceptVector[j] = means[j] / scales[j];
+			factors[0] = Math.Sqrt(1.0 / n + SolveTransposeSquaredNorm(r, interceptVector));
+
+			// 計算結果の有限性チェック
+			if (coefficients.Any(value => !double.IsFinite(value)) || vifs.Any(value => !double.IsFinite(value)) ||
+				factors.Any(value => !double.IsFinite(value)) || !double.IsFinite(residualSumOfSquares) ||
+				!double.IsFinite(totalSumOfSquares))
+				throw new ArgumentException("数値の範囲または精度を超えたため、回帰分析を計算できません。データの尺度や説明変数を見直してください。");
+			// 結果を返す
+			return (coefficients, vifs, factors, residualSumOfSquares, totalSumOfSquares);
 		}
 
-		/// <summary>
-		/// VIFの計算
-		/// </summary>
-		/// <param name="predictors">説明変数ジャグ配列</param>
-		/// <returns>VIF配列</returns>
-		private static List<double> CalcVIFs(double[][] predictors)
+		// R^T z = b を前進代入で解き、||z||^2 を返す。
+		private static double SolveTransposeSquaredNorm(Matrix<double> r, double[] b)
 		{
-			// 各説明変数を目的変数として回帰分析を行い、VIFを計算
-			var vifList = new List<double>();
-			int n = predictors.Length;
-			int k = predictors[0].Length;
-			for (int i = 0; i < k; i++)
+			var solution = new double[b.Length];
+			double squaredNorm = 0;
+			// 前進代入で R^T z = b を解く
+			for (int i = 0; i < b.Length; i++)
 			{
-				// 目的変数を取得
-				var target = predictors.Select(row => row[i]).ToArray();
-				var targetTable = new DataTable();
-				targetTable.Columns.Add("Y", typeof(double));
-				for (int row = 0; row < n; row++)
-					targetTable.Rows.Add(target[row]);
-				// 他の説明変数を取得
-				var otherPredictors = Enumerable.Range(0, k)
-					.Where(idx => idx != i)
-					.Select(idx => predictors.Select(row => row[idx]).ToArray())
-					.ToArray();
-				var otherPredictorsTable = new DataTable();
-				// 他の説明変数カラムを追加
-				for (int col = 0; col < otherPredictors.Length; col++)
-					otherPredictorsTable.Columns.Add($"X{col}", typeof(double));
-				// 他の説明変数データを追加
-				for (int row = 0; row < n; row++)
-				{
-					var values = new object[otherPredictors.Length];
-					// 各カラムの値を設定
-					for (int col = 0; col < otherPredictors.Length; col++)
-						values[col] = otherPredictors[col][row];
-					// 行を追加
-					otherPredictorsTable.Rows.Add(values);
-				}
-				// 回帰分析の実行
-				var ols = CalcRegressionCoefficients(otherPredictorsTable, targetTable);
-				// 予測値の計算
-				var otherPredictorsJagged = ToJaggedArray(otherPredictorsTable);
-				var yHatVif = CalcPredictedValues(otherPredictorsJagged, ols);
-				// 決定係数の計算
-				double r2Vif = CalcRSquared(target, yHatVif);
-				double vif = 1.0 / (1.0 - r2Vif);
-				// VIFの計算
-				vifList.Add(vif);
+				double value = b[i];
+				for (int j = 0; j < i; j++)
+					value -= r[j, i] * solution[j];
+				solution[i] = value / r[i, i];
+				squaredNorm += solution[i] * solution[i];
 			}
-			return vifList;
-		}
-
-		/// <summary>
-		/// 決定係数の計算
-		/// </summary>
-		/// <param name="response">目的変数配列</param>
-		/// <param name="yHat">予測値配列</param>
-		/// <returns>決定係数</returns>
-		private static double CalcRSquared(double[] response, double[] yHat)
-		{
-			double ssRes = response.Zip(yHat, (y, yh) => Math.Pow(y - yh, 2)).Sum();
-			double ssTot = response.Select(y => Math.Pow(y - response.Average(), 2)).Sum();
-			return 1 - ssRes / ssTot;
+			return squaredNorm;
 		}
 
 		/// <summary>
@@ -269,38 +268,8 @@ namespace RegressionAnalysis.Common
 		/// <returns>補正決定係数</returns>
 		private static double CalcAdjustedRSquared(double r2, int n, int k)
 		{
+			// 補正決定係数の計算式: 1 - (1 - R^2) * (n - 1) / (n - k - 1)
 			return 1 - (1 - r2) * (n - 1) / (n - k - 1);
-		}
-
-		/// <summary>
-		/// 予測値の計算
-		/// </summary>
-		/// <param name="predictorsJagged">説明変数ジャグ配列</param>
-		/// <param name="coefficients">回帰係数配列</param>
-		/// <returns>予測値配列</returns>
-		private static double[] CalcPredictedValues(double[][] predictorsJagged, double[] coefficients)
-		{
-			int n = predictorsJagged.Length;
-			int k = predictorsJagged[0].Length;
-			var yHat = new double[n];
-			for (int i = 0; i < n; i++)
-			{
-				yHat[i] = coefficients[0];
-				for (int j = 0; j < k; j++)
-					yHat[i] += coefficients[j + 1] * predictorsJagged[i][j];
-			}
-			return yHat;
-		}
-
-		/// <summary>
-		/// 残差平方和の計算
-		/// </summary>
-		/// <param name="response">目的変数配列</param>
-		/// <param name="yHat">予測値配列</param>
-		/// <returns>残差平方和</returns>
-		private static double CalcResidualSumOfSquares(double[] response, double[] yHat)
-		{
-			return response.Zip(yHat, (y, yh) => Math.Pow(y - yh, 2)).Sum();
 		}
 
 		/// <summary>
@@ -311,12 +280,21 @@ namespace RegressionAnalysis.Common
 		/// <returns>片側p値</returns>
 		private static double CalcOneSidedPValue(double t, int degreesOfFreedom)
 		{
+			// Student's t分布を使用して片側p値を計算
 			var dist = new StudentT(0, 1, degreesOfFreedom);
 			return dist.CumulativeDistribution(-Math.Abs(t));
 		}
 
+		/// <summary>
+		/// 片側p値の最小表示値
+		/// </summary>
 		private const double MinDisplayPValue = 1e-308;
 
+		/// <summary>
+		/// p値をフォーマットする
+		/// </summary>
+		/// <param name="value">p値</param>
+		/// <returns>フォーマットされたp値の文字列</returns>
 		private static string FormatPValue(double value)
 		{
 			return value > 0 && value < MinDisplayPValue
@@ -332,20 +310,8 @@ namespace RegressionAnalysis.Common
 		/// <returns>t値</returns>
 		private static double CalcTValue(double coefficient, double standardError)
 		{
+			// 標準誤差が0の場合は、t値を無限大に設定（片側p値は0になる）
 			return coefficient / standardError;
-		}
-
-		/// <summary>
-		/// 指定した説明変数DataTableと目的変数DataTableから回帰係数を計算する
-		/// </summary>
-		/// <param name="predictors">説明変数DataTable</param>
-		/// <param name="response">目的変数DataTable（1列のみ）</param>
-		/// <returns>回帰係数配列</returns>
-		private static double[] CalcRegressionCoefficients(DataTable predictors, DataTable response)
-		{
-			var predictorsJagged = ToJaggedArray(predictors);
-			var responseArray = response.AsEnumerable().Select(r => Convert.ToDouble(r[0])).ToArray();
-			return MultipleRegression.QR(predictorsJagged, responseArray, intercept: true);
 		}
 
 		/// <summary>
@@ -362,7 +328,7 @@ namespace RegressionAnalysis.Common
 		/// ・各変数の片側/両側p値
 		/// ・決定係数および補正決定係数
 		/// を含む結果を返します。
-		/// 欠損値や非数値データが含まれる場合は例外をスローします。
+		/// 欠損値、非有限値、定数の説明変数、数値的にランク不足の説明変数がある場合は例外をスローします。
 		/// </remarks>
 		public static LinearRegressionResult Analyze(DataTable responseTable, DataTable predictorTable)
 		{
@@ -374,9 +340,10 @@ namespace RegressionAnalysis.Common
 			int n = responseTable.Rows.Count;
 			int k = predictorTable.Columns.Count;
 			int df = n - k - 1;
-
-			// 回帰係数の計算
-			var coefficients = CalcRegressionCoefficients(predictorTable, responseTable);
+			if (responseTable.Columns.Count != 1 || k == 0 || predictorTable.Rows.Count != n)
+				throw new ArgumentException("目的変数は1列、説明変数は1列以上とし、両テーブルの行数を一致させてください。");
+			if (df <= 0)
+				throw new ArgumentException("標準誤差の計算には、データ数が説明変数の数より2以上多い必要があります。");
 
 			// 説明変数のジャグ配列化
 			var predictorsJagged = ToJaggedArray(predictorTable);
@@ -387,25 +354,18 @@ namespace RegressionAnalysis.Common
 			var predictorStandardDeviations = Enumerable.Range(0, k)
 				.Select(i => predictorsJagged.Select(row => row[i]).ToArray().StandardDeviation())
 				.ToArray();
-
-			// 予測値の計算
-			var yHat = CalcPredictedValues(predictorsJagged, coefficients);
-
-			// 残差平方和の計算
-			double ssRes = CalcResidualSumOfSquares(response, yHat);
+			var regression = CalcRegression(predictorsJagged, response, predictorTable, predictorStandardDeviations);
+			var coefficients = regression.Coefficients;
 
 			// 決定係数・補正決定係数の計算
-			var r2 = CalcRSquared(response, yHat);
+			var r2 = 1 - regression.ResidualSumOfSquares / regression.TotalSumOfSquares;
 			var adjR2 = CalcAdjustedRSquared(r2, n, k);
 
 			// 結果格納用インスタンスの生成
 			var result = new LinearRegressionResult();
 
-			// VIF（分散拡大係数）の計算
-			var vifList = CalcVIFs(predictorsJagged);
-
-			// 標準誤差の計算
-			var se = CalcStandardErrors(predictorsJagged, response, ssRes, df);
+			// QR分解から得られた係数に残差標準偏差を掛ける
+			var se = regression.StandardErrorFactors.Select(factor => factor * Math.Sqrt(regression.ResidualSumOfSquares / df)).ToArray();
 
 			// 必須カラム情報の取得（なければ例外）
 			var colInfo = new VariableStatColumnInfo
@@ -446,7 +406,7 @@ namespace RegressionAnalysis.Common
 					VariableName = predictorTable.Columns[i].ColumnName,
 					Coefficient = coefficients[idx],
 					StandardizedCoefficient = coefficients[idx] * predictorStandardDeviations[i] / responseStandardDeviation,
-					Vif = vifList[i],
+					Vif = regression.Vifs[i],
 					PValueOneSided = pOneSided,
 					PValueTwoSided = 2 * pOneSided
 				});
